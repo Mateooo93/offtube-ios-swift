@@ -51,7 +51,7 @@ def embed_runtime(app: Path) -> None:
         shutil.rmtree(py_home)
     lib = py_home / "lib" / "python3.13"
     shutil.copytree(
-        SUPPORT / "lib" / "python3.13",
+        XCFRAMEWORK / "lib" / "python3.13",
         lib,
         ignore=shutil.ignore_patterns("test", "idlelib", "ensurepip", "turtledemo", "__pycache__"),
     )
