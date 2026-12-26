@@ -1,0 +1,50 @@
+name: Build SwiftUI iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Prepare Python.xcframework, yt-dlp, and certifi
+        run: |
+          chmod +x scripts/prepare_vendor.sh
+          ./scripts/prepare_vendor.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build OffTube (arm64 Release, unsigned)
+        run: |
+          xcodebuild \
+            -project OffTube.xcodeproj \
+            -scheme OffTube \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath Build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Embed Python runtime and package OffTube.ipa
+        run: python3 scripts/package_ipa.py
+
+      - name: Upload OffTube.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OffTube-SwiftUI-IPA
+          path: Build/OffTube.ipa
+          if-no-files-found: error

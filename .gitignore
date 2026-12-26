@@ -1,0 +1,7 @@
+Vendor/
+Build/
+OffTube.xcodeproj/
+*.ipa
+.DS_Store
+__pycache__/
+*.pyc
