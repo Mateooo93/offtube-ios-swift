@@ -61,6 +61,9 @@ static void OTBootstrapPython(void) {
         PyRun_SimpleStringFlags(
             "import os, sys\n"
             "sys.executable = os.environ.get('OFFTUBE_BIN', sys.executable)\n"
+            "override = os.path.join(os.environ.get('OFFTUBE_HOME', ''), 'Library', 'Application Support', 'OffTube', 'ytdlp_override')\n"
+            "if os.path.isdir(override):\n"
+            "    sys.path.insert(0, override)\n"
             "import vault\n"
             "handle = vault.start(send)\n",
             NULL

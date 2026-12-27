@@ -16,6 +16,20 @@ struct Chapter: Identifiable, Hashable, Codable {
     var label: String
 }
 
+struct AudioLanguageOption: Identifiable, Hashable, Codable {
+    var id: String { code }
+    let code: String
+    let label: String
+    let isOriginal: Bool
+}
+
+struct EmbeddedAudioTrack: Identifiable, Hashable {
+    let id: String
+    let displayName: String
+    let languageCode: String
+    let isSelected: Bool
+}
+
 struct VaultItem: Identifiable, Hashable {
     let id: String
     var title: String
@@ -36,6 +50,8 @@ struct VaultItem: Identifiable, Hashable {
     var added: Double
     var played: Double
     var videoId: String
+    var audioLanguage: String
+    var audioLanguages: [AudioLanguageOption]
     var bookmarks: [Bookmark]
     var chapters: [Chapter]
 
@@ -65,6 +81,15 @@ struct VaultItem: Identifiable, Hashable {
         self.added = (dict["added"] as? NSNumber)?.doubleValue ?? 0
         self.played = (dict["played"] as? NSNumber)?.doubleValue ?? 0
         self.videoId = (dict["videoId"] as? String) ?? ""
+        self.audioLanguage = (dict["audioLanguage"] as? String) ?? ""
+
+        let rawLangs = (dict["audioLanguages"] as? [[String: Any]]) ?? []
+        self.audioLanguages = rawLangs.compactMap { row in
+            guard let code = row["code"] as? String, !code.isEmpty else { return nil }
+            let label = (row["label"] as? String) ?? code
+            let isOrig = (row["isOriginal"] as? Bool) ?? false
+            return AudioLanguageOption(code: code, label: label, isOriginal: isOrig)
+        }
 
         let rawBookmarks = (dict["bookmarks"] as? [[String: Any]]) ?? []
         self.bookmarks = rawBookmarks.compactMap { row in
@@ -93,6 +118,7 @@ struct DownloadJob: Identifiable, Hashable {
     var eta: Int
     var playlist: String
     var error: String
+    var audioLang: String
     var duration: Int
     var views: Int
     var uploadDate: String
@@ -115,6 +141,7 @@ struct DownloadJob: Identifiable, Hashable {
         self.eta = (dict["eta"] as? NSNumber)?.intValue ?? 0
         self.playlist = (dict["playlist"] as? String) ?? ""
         self.error = (dict["error"] as? String) ?? ""
+        self.audioLang = (dict["audioLang"] as? String) ?? "original"
         self.duration = (dict["duration"] as? NSNumber)?.intValue ?? 0
         self.views = (dict["views"] as? NSNumber)?.intValue ?? 0
         self.uploadDate = (dict["uploadDate"] as? String) ?? ""
@@ -176,6 +203,7 @@ struct AppSettings {
     var lists: [String] = []
     var channels: [String: String] = [:]
     var defaultQuality: String = "720"
+    var audioLanguage: String = "original"
     var maxConcurrent: Int = 2
     var history: [String] = []
 
@@ -187,8 +215,60 @@ struct AppSettings {
         self.lists = (dict["lists"] as? [String]) ?? []
         self.channels = (dict["channels"] as? [String: String]) ?? [:]
         self.defaultQuality = (dict["defaultQuality"] as? String) ?? "720"
+        self.audioLanguage = (dict["audioLanguage"] as? String) ?? "original"
         self.maxConcurrent = max(1, min(3, (dict["maxConcurrent"] as? NSNumber)?.intValue ?? 2))
         self.history = (dict["history"] as? [String]) ?? []
+    }
+}
+
+enum AudioLanguagePreset: String, CaseIterable, Identifiable {
+    case original = "original"
+    case en = "en"
+    case fr = "fr"
+    case es = "es"
+    case ar = "ar"
+    case de = "de"
+    case it = "it"
+    case pt = "pt"
+    case ja = "ja"
+    case ko = "ko"
+    case hi = "hi"
+    case ru = "ru"
+    case zh = "zh"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .original: return "Original (Recommended)"
+        case .en: return "English"
+        case .fr: return "French"
+        case .es: return "Spanish"
+        case .ar: return "Arabic"
+        case .de: return "German"
+        case .it: return "Italian"
+        case .pt: return "Portuguese"
+        case .ja: return "Japanese"
+        case .ko: return "Korean"
+        case .hi: return "Hindi"
+        case .ru: return "Russian"
+        case .zh: return "Chinese"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .original: return "Original"
+        default: return rawValue.uppercased()
+        }
+    }
+
+    static func labelFor(code: String) -> String {
+        let base = code.lowercased().split(separator: "-").first.map(String.init) ?? code.lowercased()
+        if let match = AudioLanguagePreset(rawValue: base) {
+            return match == .original ? "Original" : match.label
+        }
+        return base.isEmpty ? "Original" : base.uppercased()
     }
 }
 

@@ -104,6 +104,19 @@ struct ItemDetailSheet: View {
                             }
                         }
 
+                        if !item.videoId.isEmpty {
+                            Menu {
+                                ForEach(AudioLanguagePreset.allCases) { preset in
+                                    Button(preset.label) {
+                                        store.redownloadInLanguage(item: item, languageCode: preset.rawValue)
+                                        dismiss()
+                                    }
+                                }
+                            } label: {
+                                Label("Re-download in Another Language", systemImage: "globe")
+                            }
+                        }
+
                         Button(role: .destructive) {
                             store.delete(item: item)
                             dismiss()
@@ -116,6 +129,9 @@ struct ItemDetailSheet: View {
                         LabeledContent("Channel", value: item.channel.isEmpty ? "Local" : item.channel)
                         LabeledContent("Duration", value: Formatters.duration(item.duration))
                         LabeledContent("Size", value: Formatters.bytes(item.size))
+                        if !item.audioLanguage.isEmpty {
+                            LabeledContent("Audio Track", value: AudioLanguagePreset.labelFor(code: item.audioLanguage))
+                        }
                         if item.views > 0 {
                             LabeledContent("Views", value: Formatters.views(item.views))
                         }

@@ -21,6 +21,14 @@ final class VaultStore: ObservableObject {
     @Published var playlistImport: PlaylistImportContext?
     @Published var safariDestination: SafariDestination?
     @Published var pendingPlaylistOpenFromPlaylists: Bool = false
+    @Published var ytdlpVersion: String = "—"
+    @Published var ytdlpLatestVersion: String = ""
+    @Published var ytdlpHasUpdate: Bool = false
+    @Published var ytdlpChecking: Bool = false
+    @Published var ytdlpUpdateError: String = ""
+    @Published var appUpdateStatus: String = ""
+    @Published var isCheckingAppUpdate: Bool = false
+    @Published var loadingAudioTracksForId: String?
 
     private let mediaQueue = OperationQueue()
     private var toastTask: Task<Void, Never>?
@@ -194,14 +202,100 @@ final class VaultStore: ObservableObject {
         send(["op": "watch", "video": videoId])
     }
 
-    func enqueueDownloads(rows: [SearchResult], quality: String, playlist: String) {
+    func enqueueDownloads(rows: [SearchResult], quality: String, playlist: String, audioLang: String? = nil) {
         guard !rows.isEmpty else { return }
-        send([
+        var cmd: [String: Any] = [
             "op": "download",
             "rows": rows.map { $0.toPayload() },
             "quality": quality,
             "playlist": playlist,
+        ]
+        if let audioLang = audioLang {
+            cmd["audioLang"] = audioLang
+        }
+        send(cmd)
+    }
+
+    func redownloadInLanguage(item: VaultItem, languageCode: String, quality: String? = nil) {
+        guard !item.videoId.isEmpty else {
+            showToast("This local video has no YouTube source to re-download.")
+            return
+        }
+        let q = quality ?? (item.audio ? "audio" : settings.defaultQuality)
+        let row: [String: Any] = [
+            "video": item.videoId,
+            "title": item.title,
+            "channel": item.channel,
+            "duration": item.duration,
+            "views": item.views,
+            "uploadDate": item.uploadDate,
+            "audioLang": languageCode,
+        ]
+        send([
+            "op": "download",
+            "rows": [row],
+            "quality": q,
+            "playlist": item.lists.first ?? "",
+            "audioLang": languageCode,
         ])
+        showToast("Downloading \(AudioLanguagePreset.labelFor(code: languageCode)) track…")
+    }
+
+    func fetchAudioTracks(for item: VaultItem) {
+        guard !item.videoId.isEmpty else { return }
+        guard !settings.offline else {
+            showToast("Turn off Offline Mode to load available languages.")
+            return
+        }
+        loadingAudioTracksForId = item.id
+        send(["op": "fetchAudioTracks", "id": item.id, "video": item.videoId])
+    }
+
+    func checkYtdlpUpdate() {
+        ytdlpChecking = true
+        ytdlpUpdateError = ""
+        send(["op": "checkYtdlpUpdate"])
+    }
+
+    func updateYtdlp() {
+        ytdlpChecking = true
+        ytdlpUpdateError = ""
+        send(["op": "updateYtdlp"])
+    }
+
+    func checkAppUpdate() {
+        isCheckingAppUpdate = true
+        appUpdateStatus = "Checking GitHub…"
+        guard let url = URL(string: "https://api.github.com/repos/Mateooo93/offtube-ios-swift/releases/latest") else {
+            isCheckingAppUpdate = false
+            appUpdateStatus = "Invalid URL"
+            return
+        }
+        Task {
+            do {
+                var req = URLRequest(url: url)
+                req.setValue("OffTube-iOS/2.1", forHTTPHeaderField: "User-Agent")
+                let (data, response) = try await URLSession.shared.data(for: req)
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 404 {
+                    self.appUpdateStatus = "Up to date (no newer GitHub release)"
+                } else if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let tag = obj["tag_name"] as? String {
+                    let current = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.1.0"
+                    let clean = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                    if clean != current {
+                        self.appUpdateStatus = "New version \(tag) available — sideload latest IPA"
+                    } else {
+                        self.appUpdateStatus = "Up to date (v\(current))"
+                    }
+                } else {
+                    self.appUpdateStatus = "Repo is private or unreachable (HTTP \(code))"
+                }
+            } catch {
+                self.appUpdateStatus = "Could not check: \(error.localizedDescription)"
+            }
+            self.isCheckingAppUpdate = false
+        }
     }
 
     func pauseJob(_ id: String) { send(["op": "pause", "id": id]) }
@@ -239,12 +333,14 @@ final class VaultStore: ObservableObject {
         theme: String? = nil,
         offline: Bool? = nil,
         defaultQuality: String? = nil,
+        audioLanguage: String? = nil,
         maxConcurrent: Int? = nil
     ) {
         var cmd: [String: Any] = ["op": "settings"]
         if let theme = theme { cmd["theme"] = theme }
         if let offline = offline { cmd["offline"] = offline }
         if let defaultQuality = defaultQuality { cmd["defaultQuality"] = defaultQuality }
+        if let audioLanguage = audioLanguage { cmd["audioLanguage"] = audioLanguage }
         if let maxConcurrent = maxConcurrent { cmd["maxConcurrent"] = maxConcurrent }
         send(cmd)
     }
@@ -267,6 +363,50 @@ final class VaultStore: ObservableObject {
             }
             if let rawJobs = event["jobs"] as? [[String: Any]] {
                 self.jobs = rawJobs.compactMap(DownloadJob.init(dict:))
+            }
+            if let ver = event["ytdlpVersion"] as? String, !ver.isEmpty {
+                self.ytdlpVersion = ver
+            }
+        case "ytdlpStatus":
+            ytdlpChecking = false
+            if let cur = event["current"] as? String, !cur.isEmpty {
+                ytdlpVersion = cur
+            }
+            if let latest = event["latest"] as? String {
+                ytdlpLatestVersion = latest
+            }
+            ytdlpHasUpdate = (event["hasUpdate"] as? Bool) ?? false
+            ytdlpUpdateError = (event["error"] as? String) ?? ""
+            if ytdlpUpdateError.isEmpty {
+                if (event["updated"] as? Bool) == true {
+                    showToast("yt-dlp updated to \(ytdlpVersion)")
+                } else if ytdlpHasUpdate {
+                    showToast("yt-dlp \(ytdlpLatestVersion) available")
+                } else {
+                    showToast("yt-dlp is up to date (\(ytdlpVersion))")
+                }
+            } else {
+                showToast(ytdlpUpdateError)
+            }
+        case "audioTracks":
+            loadingAudioTracksForId = nil
+            if let id = event["id"] as? String,
+               let rawLangs = event["languages"] as? [[String: Any]],
+               let idx = items.firstIndex(where: { $0.id == id }) {
+                let parsed = rawLangs.compactMap { row -> AudioLanguageOption? in
+                    guard let code = row["code"] as? String, !code.isEmpty else { return nil }
+                    return AudioLanguageOption(
+                        code: code,
+                        label: (row["label"] as? String) ?? code,
+                        isOriginal: (row["isOriginal"] as? Bool) ?? false
+                    )
+                }
+                items[idx].audioLanguages = parsed
+                if parsed.isEmpty {
+                    showToast("No extra audio tracks found")
+                } else {
+                    showToast("Loaded \(parsed.count) audio track(s)")
+                }
             }
         case "jobs":
             if let rawJobs = event["jobs"] as? [[String: Any]] {

@@ -15,6 +15,7 @@ final class PlayerManager: ObservableObject {
     @Published var loopB: Double?
     @Published var sleepRemainingMinutes: Int?
     @Published var sleepAtEndOfVideo: Bool = false
+    @Published var embeddedAudioTracks: [EmbeddedAudioTrack] = []
     @Published var avPlayer: AVPlayer?
 
     private weak var store: VaultStore?
@@ -80,6 +81,51 @@ final class PlayerManager: ObservableObject {
 
         player.play()
         self.isPlaying = true
+        self.refreshEmbeddedAudioTracks()
+    }
+
+    func refreshEmbeddedAudioTracks() {
+        guard let playerItem = avPlayer?.currentItem else {
+            embeddedAudioTracks = []
+            return
+        }
+        let asset = playerItem.asset
+        Task { [weak self] in
+            guard let group = try? await asset.loadMediaSelectionGroup(for: .audible) else {
+                await MainActor.run { self?.embeddedAudioTracks = [] }
+                return
+            }
+            let selected = playerItem.currentMediaSelection.selectedMediaOption(in: group)
+            let tracks = group.options.enumerated().map { idx, opt in
+                let code = opt.locale?.language.languageCode?.identifier ?? opt.extendedLanguageTag ?? ""
+                let name = opt.displayName.isEmpty
+                    ? (code.isEmpty ? "Track \(idx + 1)" : AudioLanguagePreset.labelFor(code: code))
+                    : opt.displayName
+                return EmbeddedAudioTrack(
+                    id: "\(idx)-\(name)",
+                    displayName: name,
+                    languageCode: code,
+                    isSelected: opt == selected
+                )
+            }
+            await MainActor.run { self?.embeddedAudioTracks = tracks }
+        }
+    }
+
+    func selectEmbeddedAudioTrack(id: String) {
+        guard let playerItem = avPlayer?.currentItem else { return }
+        let asset = playerItem.asset
+        Task { [weak self] in
+            guard let group = try? await asset.loadMediaSelectionGroup(for: .audible) else { return }
+            let targetIndex = Int(id.split(separator: "-").first ?? "") ?? -1
+            guard targetIndex >= 0, targetIndex < group.options.count else { return }
+            let option = group.options[targetIndex]
+            await MainActor.run {
+                playerItem.select(option, in: group)
+                self?.refreshEmbeddedAudioTracks()
+                self?.store?.showToast("Audio: \(option.displayName)")
+            }
+        }
     }
 
     func togglePlayPause() {
@@ -209,6 +255,7 @@ final class PlayerManager: ObservableObject {
         sleepTimer = nil
         sleepRemainingMinutes = nil
         sleepAtEndOfVideo = false
+        embeddedAudioTracks = []
     }
 
     func saveProgress(force: Bool) {

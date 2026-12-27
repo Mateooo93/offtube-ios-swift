@@ -9,6 +9,7 @@ struct PlaylistImportSheet: View {
     @State private var selectedIds: Set<String> = []
     @State private var filterText = ""
     @State private var quality: String = "720"
+    @State private var audioLang: String = "original"
     @State private var createPlaylist = true
     @State private var playlistName = ""
     @State private var initialized = false
@@ -89,6 +90,36 @@ struct PlaylistImportSheet: View {
                                 FilterChip(title: q.shortLabel, selected: quality == q.rawValue) {
                                     quality = q.rawValue
                                 }
+                            }
+                            Menu {
+                                ForEach(AudioLanguagePreset.allCases) { lang in
+                                    Button {
+                                        audioLang = lang.rawValue
+                                    } label: {
+                                        HStack {
+                                            Text(lang.label)
+                                            if audioLang == lang.rawValue {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(AudioLanguagePreset.labelFor(code: audioLang))
+                                        .font(.system(size: 13, weight: .semibold))
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(audioLang == "original" ? theme.elevated : theme.text)
+                                .foregroundColor(audioLang == "original" ? theme.text : theme.background)
+                                .cornerRadius(18)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18)
+                                        .stroke(theme.border, lineWidth: audioLang == "original" ? 1 : 0)
+                                )
                             }
                         }
                     }
@@ -175,7 +206,7 @@ struct PlaylistImportSheet: View {
 
                     Button {
                         let targetList = createPlaylist ? playlistName.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                        store.enqueueDownloads(rows: selectedItems, quality: quality, playlist: targetList)
+                        store.enqueueDownloads(rows: selectedItems, quality: quality, playlist: targetList, audioLang: audioLang)
                         store.selectedTab = .downloads
                         dismiss()
                     } label: {
@@ -204,6 +235,7 @@ struct PlaylistImportSheet: View {
                 guard !initialized else { return }
                 initialized = true
                 quality = store.settings.defaultQuality
+                audioLang = store.settings.audioLanguage
                 playlistName = context.title
                 selectedIds = Set(context.items.filter { !savedVideoIds.contains($0.video) }.map { $0.id })
                 if selectedIds.isEmpty {

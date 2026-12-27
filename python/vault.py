@@ -20,7 +20,8 @@ def new_id():
 
 def clean_metadata(data):
     out = {k: str(data.get(k) or '')[:limit] for k, limit in
-           [('title', 400), ('channel', 200), ('notes', 50000), ('tags', 2000), ('uploadDate', 32)]}
+           [('title', 400), ('channel', 200), ('notes', 50000), ('tags', 2000), ('uploadDate', 32),
+            ('audioLanguage', 20)]}
     for key in ('resume', 'duration', 'views'):
         out[key] = max(0, min(int(data.get(key) or 0), 10_000_000_000 if key == 'views' else 31536000))
     for key in ('favorite', 'later', 'watched'):
@@ -28,6 +29,15 @@ def clean_metadata(data):
     for key in ('bookmarks', 'chapters'):
         out[key] = [{'at': max(0, int(x['at'])), 'label': str(x['label'])[:200]}
                     for x in data.get(key, [])[:1000]]
+    langs = []
+    for entry in data.get('audioLanguages', [])[:60]:
+        if isinstance(entry, dict) and entry.get('code'):
+            langs.append({
+                'code': str(entry['code'])[:16],
+                'label': str(entry.get('label') or entry['code'])[:60],
+                'isOriginal': bool(entry.get('isOriginal')),
+            })
+    out['audioLanguages'] = langs
     return out
 
 
@@ -48,13 +58,16 @@ class Vault:
         self.items = {key: json.loads(value) for key, value in self.db.execute('SELECT * FROM vault')}
         self.settings = self.items.pop('settings', {
             'offline': False, 'theme': 'obsidian', 'lists': [],
-            'defaultQuality': '720', 'maxConcurrent': 2, 'history': []
+            'defaultQuality': '720', 'maxConcurrent': 2, 'history': [],
+            'audioLanguage': 'original'
         })
         self.jobs = self.items.pop('jobs', {})
         self.settings.setdefault('channels', {})
         self.settings.setdefault('defaultQuality', '720')
         self.settings.setdefault('maxConcurrent', 2)
         self.settings.setdefault('history', [])
+        self.settings.setdefault('audioLanguage', 'original')
+        self.override_dir = self.home / 'ytdlp_override'
         self.exports = {}
         self.stop_flags = {}
         for job in self.jobs.values():
@@ -79,7 +92,13 @@ class Vault:
         self.emit('notice', text=str(exc)[:280] or 'Could not complete the request.')
 
     def state(self):
-        self.emit('state', items=list(self.items.values()), settings=self.settings, jobs=list(self.jobs.values()))
+        self.emit(
+            'state',
+            items=list(self.items.values()),
+            settings=self.settings,
+            jobs=list(self.jobs.values()),
+            ytdlpVersion=media.ytdlp_version(),
+        )
 
     def changes(self):
         self.save('jobs')
@@ -155,15 +174,17 @@ class Vault:
                 if token == self.search_id:
                     self.emit('results', kind='', title='', items=[], error=str(exc)[:280])
 
-    def enqueue(self, row, quality, playlist):
+    def enqueue(self, row, quality, playlist, audio_lang=None):
         if quality not in ('360', '480', '720', '1080', 'audio'):
             raise ValueError('Pick a video quality.')
+        lang = media.norm_lang(audio_lang or row.get('audioLang') or self.settings.get('audioLanguage') or 'original')
         job = dict(
             id=new_id(),
             title=str(row.get('title') or 'Untitled')[:400],
             channel=str(row.get('channel') or '')[:200],
             quality=quality, status='queued', percent=0, speed=0, eta=0,
             playlist=playlist, error='',
+            audioLang=lang,
             duration=int(row.get('duration') or 0),
             views=int(row.get('views') or 0),
             uploadDate=str(row.get('uploadDate') or '')[:32],
@@ -270,7 +291,7 @@ class Vault:
             except Exception as exc:
                 self.finish(key, exc)
         elif op == 'settings':
-            for k in ('theme', 'offline', 'defaultQuality'):
+            for k in ('theme', 'offline', 'defaultQuality', 'audioLanguage'):
                 if k in msg:
                     self.settings[k] = msg[k]
             if 'maxConcurrent' in msg:
@@ -337,6 +358,39 @@ class Vault:
                 self.settings['lists'].append(name)
                 self.save('settings')
             self.state()
+        elif op == 'checkYtdlpUpdate':
+            def run_check():
+                try:
+                    info = media.check_ytdlp_update()
+                    self.emit('ytdlpStatus', **info)
+                except Exception as exc:
+                    self.emit('ytdlpStatus', current=media.ytdlp_version(), error=str(exc)[:220])
+            self.searches.submit(run_check)
+        elif op == 'updateYtdlp':
+            def run_update():
+                try:
+                    self.emit('notice', text='Updating yt-dlp engine…')
+                    info = media.install_ytdlp_update(self.override_dir, self.stage)
+                    self.emit('ytdlpStatus', **info)
+                    self.emit('notice', text=f"yt-dlp updated to {info['current']}")
+                except Exception as exc:
+                    self.emit('ytdlpStatus', current=media.ytdlp_version(), error=str(exc)[:220])
+                    self.error(exc)
+            self.searches.submit(run_update)
+        elif op == 'fetchAudioTracks':
+            vid = str(msg.get('video') or '')
+            item_id = key
+            def run_tracks():
+                try:
+                    langs = media.fetch_audio_languages(vid)
+                    with self.lock:
+                        if item_id in self.items:
+                            self.items[item_id]['audioLanguages'] = langs
+                            self.save(item_id)
+                    self.emit('audioTracks', id=item_id, video=vid, languages=langs)
+                except Exception as exc:
+                    self.error(exc)
+            self.searches.submit(run_tracks)
         elif op in ('search', 'download', 'retry', 'watch', 'resumeAll', 'retryAll'):
             if self.settings['offline']:
                 raise ValueError('Turn off Offline Mode in Settings first.')
@@ -355,8 +409,9 @@ class Vault:
                 if name and name not in self.settings['lists']:
                     self.settings['lists'].append(name)
                     self.save('settings')
+                audio_lang = msg.get('audioLang')
                 for row in msg['rows'][:200]:
-                    self.enqueue(row, msg['quality'], name)
+                    self.enqueue(row, msg['quality'], name, audio_lang=audio_lang)
                 self.pump()
                 self.state()
                 self.emit('notice', text=f"Queued {min(200, len(msg['rows']))} download(s)")
