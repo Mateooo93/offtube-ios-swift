@@ -532,5 +532,35 @@ def re_id(key):
     return len(key) == 32 and all(ch in '0123456789abcdef' for ch in key)
 
 
+_active_vault = None
+
+
+def default_vault_path():
+    custom = os.environ.get('OFFTUBE_VAULT_DIR', '').strip()
+    if custom:
+        return Path(custom)
+    return Path(os.environ['OFFTUBE_HOME']) / 'Library' / 'Application Support' / 'OffTube'
+
+
 def start(send):
-    return Vault(Path(os.environ['OFFTUBE_HOME']) / 'Library' / 'Application Support' / 'OffTube', send).handle
+    global _active_vault
+    _active_vault = Vault(default_vault_path(), send)
+    return _active_vault.handle
+
+
+def switch(new_path, send):
+    global _active_vault
+    old = _active_vault
+    if old is not None:
+        with old.lock:
+            for jid in list(old.stop_flags):
+                old.signal_stop(jid)
+        for pool in (old.network, old.searches, old.imports):
+            pool.shutdown(wait=False)
+        try:
+            old.db.close()
+        except Exception:
+            pass
+    _active_vault = Vault(Path(new_path), send)
+    _active_vault.state()
+    return _active_vault.handle

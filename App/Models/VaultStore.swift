@@ -29,14 +29,20 @@ final class VaultStore: ObservableObject {
     @Published var appUpdateStatus: String = ""
     @Published var isCheckingAppUpdate: Bool = false
     @Published var loadingAudioTracksForId: String?
+    @Published var sharedVaultName: String = ""
+    @Published var isUsingSharedVault: Bool = false
+    @Published var isMigratingVault: Bool = false
 
     private let mediaQueue = OperationQueue()
     private var toastTask: Task<Void, Never>?
     private weak var player: PlayerManager?
     private var started = false
     private let thumbCache = NSCache<NSString, UIImage>()
+    private var sharedVaultURL: URL?
+    private let internalVaultDir: URL
+    private let sharedBookmarkKey = "dev.mateo.offtube.sharedVaultBookmark"
 
-    let vaultMediaDir: URL
+    @Published var vaultMediaDir: URL
 
     var theme: ThemePalette {
         ThemePalette.named(settings.theme)
@@ -61,11 +67,34 @@ final class VaultStore: ObservableObject {
     init() {
         mediaQueue.maxConcurrentOperationCount = 2
         let home = URL(fileURLWithPath: NSHomeDirectory())
-        self.vaultMediaDir = home
+        let internalDir = home
             .appendingPathComponent("Library")
             .appendingPathComponent("Application Support")
             .appendingPathComponent("OffTube")
-            .appendingPathComponent("Media")
+        self.internalVaultDir = internalDir
+        self.vaultMediaDir = internalDir.appendingPathComponent("Media")
+
+        if let data = UserDefaults.standard.data(forKey: sharedBookmarkKey) {
+            var isStale = false
+            if let resolved = try? URL(
+                resolvingBookmarkData: data,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ), resolved.startAccessingSecurityScopedResource() {
+                self.sharedVaultURL = resolved
+                self.vaultMediaDir = resolved.appendingPathComponent("Media")
+                self.sharedVaultName = resolved.lastPathComponent
+                self.isUsingSharedVault = true
+                if isStale, let fresh = try? resolved.bookmarkData(
+                    options: [],
+                    includingResourceValuesForKeys: nil,
+                    relativeTo: nil
+                ) {
+                    UserDefaults.standard.set(fresh, forKey: sharedBookmarkKey)
+                }
+            }
+        }
     }
 
     func attach(player: PlayerManager) {
@@ -75,11 +104,89 @@ final class VaultStore: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
-        PythonBridge.shared().start { [weak self] event in
+        let activePath = sharedVaultURL?.path
+        PythonBridge.shared().start(withVaultPath: activePath) { [weak self] event in
             Task { @MainActor in
                 self?.handle(event: event)
             }
         }
+    }
+
+    func folderHasExistingVault(_ url: URL) -> Bool {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let db = url.appendingPathComponent("OffTube.sqlite")
+        return FileManager.default.fileExists(atPath: db.path)
+    }
+
+    func linkSharedVault(url: URL, copyExisting: Bool) {
+        let needsStop = url.startAccessingSecurityScopedResource()
+        guard let bookmark = try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            if needsStop { url.stopAccessingSecurityScopedResource() }
+            showToast("Could not save permission for that folder.")
+            return
+        }
+
+        isMigratingVault = true
+        let sourceDir = sharedVaultURL ?? internalVaultDir
+        let fm = FileManager.default
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            if copyExisting && sourceDir.standardizedFileURL != url.standardizedFileURL {
+                let targetMedia = url.appendingPathComponent("Media")
+                try? fm.createDirectory(at: targetMedia, withIntermediateDirectories: true)
+
+                let srcDB = sourceDir.appendingPathComponent("OffTube.sqlite")
+                let dstDB = url.appendingPathComponent("OffTube.sqlite")
+                if fm.fileExists(atPath: srcDB.path) && !fm.fileExists(atPath: dstDB.path) {
+                    try? fm.copyItem(at: srcDB, to: dstDB)
+                }
+
+                let srcMedia = sourceDir.appendingPathComponent("Media")
+                if let entries = try? fm.contentsOfDirectory(at: srcMedia, includingPropertiesForKeys: nil) {
+                    for entry in entries {
+                        let dest = targetMedia.appendingPathComponent(entry.lastPathComponent)
+                        if !fm.fileExists(atPath: dest.path) {
+                            try? fm.copyItem(at: entry, to: dest)
+                        }
+                    }
+                }
+            } else {
+                try? fm.createDirectory(at: url.appendingPathComponent("Media"), withIntermediateDirectories: true)
+            }
+
+            await MainActor.run {
+                guard let self = self else { return }
+                if let old = self.sharedVaultURL, old.standardizedFileURL != url.standardizedFileURL {
+                    old.stopAccessingSecurityScopedResource()
+                }
+                UserDefaults.standard.set(bookmark, forKey: self.sharedBookmarkKey)
+                self.sharedVaultURL = url
+                self.sharedVaultName = url.lastPathComponent
+                self.isUsingSharedVault = true
+                self.vaultMediaDir = url.appendingPathComponent("Media")
+                self.thumbCache.removeAllObjects()
+                self.isMigratingVault = false
+                PythonBridge.shared().switchVaultPath(url.path)
+                self.showToast("Linked shared vault: \(url.lastPathComponent)")
+            }
+        }
+    }
+
+    func unlinkSharedVault() {
+        UserDefaults.standard.removeObject(forKey: sharedBookmarkKey)
+        sharedVaultURL?.stopAccessingSecurityScopedResource()
+        sharedVaultURL = nil
+        sharedVaultName = ""
+        isUsingSharedVault = false
+        vaultMediaDir = internalVaultDir.appendingPathComponent("Media")
+        thumbCache.removeAllObjects()
+        PythonBridge.shared().switchVaultPath(internalVaultDir.path)
+        showToast("Switched back to internal storage")
     }
 
     func send(_ command: [String: Any]) {

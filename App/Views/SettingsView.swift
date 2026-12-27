@@ -1,8 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var store: VaultStore
     @State private var confirmCleanup = false
+    @State private var showFolderPicker = false
+    @State private var pendingVaultURL: URL?
+    @State private var showVaultLinkChoice = false
+    @State private var pendingFolderHasExisting = false
 
     var body: some View {
         let theme = store.theme
@@ -12,6 +17,46 @@ struct SettingsView: View {
 
         NavigationStack {
             Form {
+                Section {
+                    HStack {
+                        Label(
+                            store.isUsingSharedVault ? store.sharedVaultName : "Internal App Storage",
+                            systemImage: store.isUsingSharedVault ? "folder.fill" : "internaldrive"
+                        )
+                        .foregroundColor(store.isUsingSharedVault ? .green : theme.text)
+                        Spacer()
+                        if store.isMigratingVault {
+                            ProgressView()
+                        } else {
+                            Text(store.isUsingSharedVault ? "Protected" : "Wiped on delete")
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(store.isUsingSharedVault ? .green : .orange)
+                        }
+                    }
+
+                    Button {
+                        showFolderPicker = true
+                    } label: {
+                        Label(
+                            store.isUsingSharedVault ? "Change Shared Vault Folder" : "Choose Shared Vault Folder",
+                            systemImage: "folder.badge.plus"
+                        )
+                    }
+                    .disabled(store.isMigratingVault)
+
+                    if store.isUsingSharedVault {
+                        Button(role: .destructive) {
+                            store.unlinkSharedVault()
+                        } label: {
+                            Label("Switch Back to Internal Storage", systemImage: "arrow.uturn.backward")
+                        }
+                    }
+                } header: {
+                    Text("Shared Vault (Survives App Delete)")
+                } footer: {
+                    Text("Pick a folder like On My iPhone → OffTubeVault. Updating via SideStore already keeps your videos, and linking a shared Files folder keeps every video even if you delete and reinstall the app.")
+                }
+
                 Section("Storage") {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -175,7 +220,7 @@ struct SettingsView: View {
 
                 Section("About") {
                     LabeledContent("App", value: "OffTube SwiftUI")
-                    LabeledContent("Version", value: "2.1.0")
+                    LabeledContent("Version", value: "2.2.0")
                     LabeledContent("Items", value: "\(store.items.count)")
                     LabeledContent("Playlists", value: "\(store.settings.lists.count)")
                     LabeledContent("Engine", value: "SwiftUI + AVKit + Python/yt-dlp")
@@ -191,6 +236,44 @@ struct SettingsView: View {
                     store.cleanupWatched()
                 }
                 Button("Cancel", role: .cancel) {}
+            }
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    pendingVaultURL = url
+                    pendingFolderHasExisting = store.folderHasExistingVault(url)
+                    if pendingFolderHasExisting || !store.items.isEmpty {
+                        showVaultLinkChoice = true
+                    } else {
+                        store.linkSharedVault(url: url, copyExisting: false)
+                    }
+                }
+            }
+            .confirmationDialog(
+                pendingFolderHasExisting
+                    ? "This folder already has an OffTube vault. Use it directly or copy any missing local videos into it?"
+                    : "Copy your current videos and playlists into this shared folder?",
+                isPresented: $showVaultLinkChoice,
+                titleVisibility: .visible
+            ) {
+                Button("Copy Current Vault & Link") {
+                    if let url = pendingVaultURL {
+                        store.linkSharedVault(url: url, copyExisting: true)
+                    }
+                }
+                if pendingFolderHasExisting {
+                    Button("Use Existing Folder As-Is") {
+                        if let url = pendingVaultURL {
+                            store.linkSharedVault(url: url, copyExisting: false)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingVaultURL = nil
+                }
             }
         }
     }

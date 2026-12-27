@@ -34,7 +34,7 @@ static PyMethodDef sCallbacks[] = {
     {NULL, NULL, 0, NULL}
 };
 
-static void OTBootstrapPython(void) {
+static void OTBootstrapPython(NSString * _Nullable vaultPath) {
     if (sBootstrapped) return;
     sBootstrapped = YES;
 
@@ -46,6 +46,11 @@ static void OTBootstrapPython(void) {
     NSString *execPath = bundle.executablePath;
 
     setenv("OFFTUBE_HOME", NSHomeDirectory().UTF8String, 1);
+    if (vaultPath.length > 0 && vaultPath.UTF8String) {
+        setenv("OFFTUBE_VAULT_DIR", vaultPath.UTF8String, 1);
+    } else {
+        unsetenv("OFFTUBE_VAULT_DIR");
+    }
     setenv("PYTHONHOME", pythonHome.UTF8String, 1);
     setenv("PYTHONPATH", appPath.UTF8String, 1);
     setenv("PYTHONNOUSERSITE", "1", 1);
@@ -92,12 +97,50 @@ static void OTBootstrapPython(void) {
 }
 
 - (void)startWithHandler:(OTPythonEventHandler)handler {
+    [self startWithVaultPath:nil handler:handler];
+}
+
+- (void)startWithVaultPath:(nullable NSString *)vaultPath handler:(OTPythonEventHandler)handler {
     sEventHandler = [handler copy];
+    NSString *pathCopy = [vaultPath copy];
     dispatch_async(sBridgeQueue, ^{
-        OTBootstrapPython();
+        OTBootstrapPython(pathCopy);
         if (sVaultHandle) {
             [self sendCommand:@{@"op": @"ready"}];
         }
+    });
+}
+
+- (void)switchVaultPath:(NSString *)vaultPath {
+    NSString *pathCopy = [vaultPath copy];
+    dispatch_async(sBridgeQueue, ^{
+        if (!sBootstrapped) {
+            OTBootstrapPython(pathCopy);
+            return;
+        }
+        int gilState = PyGILState_Ensure();
+        if (pathCopy.length > 0 && pathCopy.UTF8String) {
+            setenv("OFFTUBE_VAULT_DIR", pathCopy.UTF8String, 1);
+        } else {
+            unsetenv("OFFTUBE_VAULT_DIR");
+        }
+        PyObject *mainModule = PyImport_AddModule("__main__");
+        PyObject *vaultMod = PyImport_AddModule("vault");
+        PyObject *switchFn = vaultMod ? PyObject_GetAttrString(vaultMod, "switch") : NULL;
+        PyObject *sendFn = mainModule ? PyObject_GetAttrString(mainModule, "send") : NULL;
+        if (switchFn && sendFn) {
+            PyObject *newHandle = PyObject_CallFunction(switchFn, "sO", pathCopy.UTF8String, sendFn);
+            if (newHandle) {
+                if (sVaultHandle) Py_DecRef(sVaultHandle);
+                sVaultHandle = newHandle;
+            } else {
+                PyErr_Print();
+                OTDispatchEvent(@{@"event": @"notice", @"text": @"Could not switch vault folder."});
+            }
+        }
+        if (switchFn) Py_DecRef(switchFn);
+        if (sendFn) Py_DecRef(sendFn);
+        PyGILState_Release(gilState);
     });
 }
 
