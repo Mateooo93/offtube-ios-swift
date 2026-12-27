@@ -5,6 +5,9 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -34,6 +37,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath Build/DerivedData \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -42,9 +46,26 @@ jobs:
       - name: Embed Python runtime and package OffTube.ipa
         run: python3 scripts/package_ipa.py
 
+      - name: Generate SideStore / AltStore source.json
+        env:
+          OFFTUBE_CHANGELOG: ${{ github.event.head_commit.message }}
+        run: python3 scripts/generate_source.py
+
+      - name: Publish rolling 'latest' release for SideStore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Build/OffTube.ipa Build/source.json \
+            --title "OffTube Latest (build ${{ github.run_number }})" \
+            --notes "${{ github.event.head_commit.message }}" \
+            --latest
+
       - name: Upload OffTube.ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: OffTube-SwiftUI-IPA
-          path: Build/OffTube.ipa
+          path: |
+            Build/OffTube.ipa
+            Build/source.json
           if-no-files-found: error
