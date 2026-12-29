@@ -24,3 +24,7 @@
 - **Downloads** — live speed/ETA, solid `#FF0033` progress bar, working **Pause / Resume / Stop & Remove** per item plus **Pause All / Resume All / Retry Errors / Clear Errors / Stop All**
 - **Native Player** — `AVPlayerViewController` + Picture-in-Picture + background audio, custom solid `#FF0033` seekbar, `0.5×–2.0×` speed, Repeat, A–B Loop, Bookmarks, Chapters, Notes, Sleep Timer (`15/30/60m` + end of video), floating MiniPlayer bar
 - **Settings** — storage breakdown bar, Clean Watched Non-Favorites, Offline Mode, Default Quality, Concurrent Downloads (`1–3`), 4 themes (`Obsidian`, `Midnight`, `Espresso`, `Light`)
+
+## License and attribution
+
+Original source is licensed under [GPL-3.0-only](LICENSE), with a reasonable author attribution term under GPLv3 section 7(b). See [ATTRIBUTION.md](ATTRIBUTION.md) for the term and licensing scope. Third-party components retain their own licenses.

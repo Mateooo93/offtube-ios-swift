@@ -1,3 +1,4 @@
+# Original work by Mateooo93 and contributors. See ATTRIBUTION.md for GPLv3 section 7(b) attribution terms.
 """Network and transfer code. All YouTube handling runs inside the phone process."""
 import json
 import re
